@@ -2113,6 +2113,80 @@ server.tool(
   }
 );
 
+server.tool(
+  "take-comp-snapshot",
+  "Capture a high-resolution PNG snapshot of a target After Effects composition at the current or specified time (in seconds) using saveFrameToPng, returning the saved file path.",
+  {
+    compName: z.string().optional().describe("Name of the target composition. Defaults to active composition."),
+    compIndex: z.number().int().positive().optional().describe("1-based index of the target composition."),
+    time: z.number().min(0).optional().describe("Time in seconds to capture the frame at. Defaults to current time indicator."),
+    outputPath: z.string().optional().describe("Optional absolute destination path for the PNG snapshot.")
+  },
+  async (parameters) => {
+    try {
+      clearResultsFile();
+      const defaultOut = path.join(getAETempDir(), `snapshot_${Date.now()}.png`).replace(/\\/g, "/");
+      const outPath = (parameters.outputPath || defaultOut).replace(/\\/g, "/");
+      const paramsJson = JSON.stringify({
+        compName: parameters.compName || null,
+        compIndex: parameters.compIndex || null,
+        time: parameters.time !== undefined ? parameters.time : null,
+        outputPath: outPath
+      });
+
+      const code = `(function() {
+        try {
+          var p = ${paramsJson};
+          var proj = app.project;
+          var comp = null;
+          if (p.compName) {
+            for (var i = 1; i <= proj.numItems; i++) {
+              if (proj.item(i) instanceof CompItem && proj.item(i).name === p.compName) {
+                comp = proj.item(i);
+                break;
+              }
+            }
+          } else if (p.compIndex) {
+            var it = proj.item(p.compIndex);
+            if (it instanceof CompItem) comp = it;
+          }
+          if (!comp && proj.activeItem instanceof CompItem) {
+            comp = proj.activeItem;
+          }
+          if (!comp) {
+            for (var j = 1; j <= proj.numItems; j++) {
+              if (proj.item(j) instanceof CompItem) { comp = proj.item(j); break; }
+            }
+          }
+          if (!comp) return JSON.stringify({ status: "error", message: "No composition found" });
+
+          var t = (p.time !== null && p.time !== undefined) ? Number(p.time) : comp.time;
+          var outFile = new File(p.outputPath);
+          if (outFile.exists) outFile.remove();
+          comp.saveFrameToPng(t, outFile);
+
+          return JSON.stringify({
+            status: "success",
+            compName: comp.name,
+            width: comp.width,
+            height: comp.height,
+            capturedTime: t,
+            snapshotPath: p.outputPath
+          });
+        } catch(e) {
+          return JSON.stringify({ status: "error", message: e.toString() });
+        }
+      })();`;
+
+      writeCommandFile("runCustomScript", { code });
+      const result = await waitForBridgeResult("runCustomScript", 10000, 250);
+      return { content: [{ type: "text", text: result }] };
+    } catch (error) {
+      return { content: [{ type: "text", text: `Error capturing snapshot: ${String(error)}` }], isError: true };
+    }
+  }
+);
+
 async function main() {
   console.error("After Effects MCP Server starting...");
   console.error(`Scripts directory: ${SCRIPTS_DIR}`);

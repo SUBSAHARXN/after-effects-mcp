@@ -2187,26 +2187,47 @@ logPanel.alignChildren = ["fill", "fill"];
 var logText = logPanel.add("edittext", undefined, "", {multiline: true, readonly: true});
 logText.preferredSize.height = (panel instanceof Panel) ? 120 : 180;
 var modeNotice = panel.add("statictext", undefined, isDocked ? "Bridge: Docked Panel Active" : "Bridge: Floating Window Active");
+var panelStartTime = new Date().getTime();
+var lastProcessedTime = 0;
+var cachedBridgeFolder = null;
+
+function resolveBridgeFolder() {
+    if (cachedBridgeFolder && cachedBridgeFolder.exists) {
+        return cachedBridgeFolder;
+    }
+    var candidates = [];
+    try {
+        if (typeof Folder !== "undefined" && Folder.myDocuments && Folder.myDocuments.exists) {
+            candidates.push(Folder.myDocuments.fsName + "/ae-mcp-bridge");
+        }
+    } catch(fe) {}
+
+    for (var i = 0; i < candidates.length; i++) {
+        var f = new Folder(candidates[i]);
+        if (f.exists) {
+            cachedBridgeFolder = f;
+            return f;
+        }
+    }
+    var fallbackPath = candidates.length > 0 ? candidates[0] : (Folder.temp.fsName + "/ae-mcp-bridge");
+    var def = new Folder(fallbackPath);
+    if (!def.exists) def.create();
+    cachedBridgeFolder = def;
+    return def;
+}
+
+function getCommandFilePath() {
+    return resolveBridgeFolder().fsName + "/ae_command.json";
+}
+
+function getResultFilePath() {
+    return resolveBridgeFolder().fsName + "/ae_mcp_result.json";
+}
+
 var autoRunCheckbox = panel.add("checkbox", undefined, "Auto-run commands");
 autoRunCheckbox.value = true;
-var checkInterval = 2000;
+var checkInterval = 1000;
 var isChecking = false;
-function getCommandFilePath() {
-    var userFolder = Folder.myDocuments;
-    var bridgeFolder = new Folder(userFolder.fsName + "/ae-mcp-bridge");
-    if (!bridgeFolder.exists) {
-        bridgeFolder.create();
-    }
-    return bridgeFolder.fsName + "/ae_command.json";
-}
-function getResultFilePath() {
-    var userFolder = Folder.myDocuments;
-    var bridgeFolder = new Folder(userFolder.fsName + "/ae-mcp-bridge");
-    if (!bridgeFolder.exists) {
-        bridgeFolder.create();
-    }
-    return bridgeFolder.fsName + "/ae_mcp_result.json";
-}
 function getProjectInfo() {
     var project = app.project;
     var result = {
@@ -2461,6 +2482,44 @@ function executeCommand(command, args) {
                 }
                 logToPanel("Returned from runCustomScript.");
                 break;
+            case "takeCompSnapshot":
+                logToPanel("Calling takeCompSnapshot function...");
+                try {
+                    var snapParams = args || {};
+                    var snapComp = null;
+                    if (snapParams.compName) {
+                        for (var scIdx = 1; scIdx <= app.project.numItems; scIdx++) {
+                            if (app.project.item(scIdx) instanceof CompItem && app.project.item(scIdx).name === snapParams.compName) {
+                                snapComp = app.project.item(scIdx);
+                                break;
+                            }
+                        }
+                    } else if (snapParams.compIndex) {
+                        var scItem = app.project.item(snapParams.compIndex);
+                        if (scItem instanceof CompItem) snapComp = scItem;
+                    }
+                    if (!snapComp && app.project.activeItem instanceof CompItem) {
+                        snapComp = app.project.activeItem;
+                    }
+                    if (!snapComp) {
+                        throw new Error("Target composition not found for snapshot.");
+                    }
+                    var snapTime = (snapParams.time !== undefined && snapParams.time !== null) ? Number(snapParams.time) : snapComp.time;
+                    var snapPath = snapParams.outputPath || (getBridgeFolderPath() + "/snapshot_current.png");
+                    var snapFile = new File(snapPath);
+                    if (snapFile.exists) snapFile.remove();
+                    snapComp.saveFrameToPng(snapTime, snapFile);
+                    result = JSON.stringify({
+                        status: "success",
+                        compName: snapComp.name,
+                        capturedTime: snapTime,
+                        snapshotPath: snapFile.fsName
+                    });
+                } catch(snapErr) {
+                    result = JSON.stringify({ status: "error", message: snapErr.toString() });
+                }
+                logToPanel("Returned from takeCompSnapshot.");
+                break;
             default:
                 result = JSON.stringify({ error: "Unknown command: " + command });
         }
@@ -2548,18 +2607,24 @@ function executeCommand(command, args) {
 function updateCommandStatus(status) {
     try {
         var commandFile = new File(getCommandFilePath());
-        if (commandFile.exists) {
-            commandFile.open("r");
+        if (commandFile.exists && commandFile.open("r")) {
             var content = commandFile.read();
             commandFile.close();
             
-            if (content) {
-                var commandData = JSON.parse(content);
-                commandData.status = status;
+            if (content && content.length > 0) {
+                var commandData = null;
+                try {
+                    commandData = (typeof JSON !== "undefined" && JSON.parse) ? JSON.parse(content) : eval("(" + content + ")");
+                } catch(pe) { logToPanel("JSON Parse Error: " + pe.toString()); }
                 
-                commandFile.open("w");
-                commandFile.write(JSON.stringify(commandData, null, 2));
-                commandFile.close();
+                if (commandData) {
+                    commandData.status = status;
+                    if (commandFile.open("w")) {
+                        var out = (typeof JSON !== "undefined" && JSON.stringify) ? JSON.stringify(commandData, null, 2) : ("{\n  \"command\": \"" + (commandData.command||"") + "\",\n  \"status\": \"" + status + "\"\n}");
+                        commandFile.write(out);
+                        commandFile.close();
+                    }
+                }
             }
         }
     } catch (e) {
@@ -2574,57 +2639,115 @@ function logToPanel(message) {
 }
 
 
-function checkForCommands() {
-    if (!autoRunCheckbox.value || isChecking) return;
+var lastCheckTimestamp = 0;
+function checkForCommands(forceManual) {
+    if (!forceManual && !autoRunCheckbox.value) return;
+    if (isChecking && !forceManual) {
+        if (new Date().getTime() - lastCheckTimestamp > 8000) {
+            isChecking = false;
+        } else {
+            return;
+        }
+    }
+    lastCheckTimestamp = new Date().getTime();
     
+    // Safety 1: 5-second startup grace period only if project is still empty/loading
+    if (!forceManual && (!app.project || app.project.numItems === 0) && (new Date().getTime() - panelStartTime < 5000)) return;
+
+    var cmdPath = getCommandFilePath();
+    var commandFile = new File(cmdPath);
+    if (!commandFile.exists) return;
+
     isChecking = true;
-    
+
     try {
-        var commandFile = new File(getCommandFilePath());
-        if (commandFile.exists) {
-            commandFile.open("r");
-            var content = commandFile.read();
-            commandFile.close();
-            
-            if (content) {
-                var commandData = (typeof JSON !== "undefined" && JSON.parse)
+        var opened = commandFile.open("r");
+        if (!opened) {
+            logToPanel("Warning: ae_command.json locked by OS");
+            isChecking = false;
+            return;
+        }
+        var content = commandFile.read();
+        commandFile.close();
+
+        // Fast guard: check for pending status before parsing
+        if (content && content.length > 5 && content.indexOf('"pending"') !== -1) {
+            var commandData = null;
+            try {
+                commandData = (typeof JSON !== "undefined" && JSON.parse)
                     ? JSON.parse(content)
                     : eval("(" + content + ")");
-                
-                
-                if (commandData.status === "pending") {
-                    
-                    updateCommandStatus("running");
-                    
-                    
-                    executeCommand(commandData.command, commandData.args || {});
-                }
+            } catch(pe) {
+                logToPanel("JSON Parse Error: " + pe.toString());
+            }
+
+            if (commandData && commandData.status === "pending") {
+                updateCommandStatus("running");
+                logToPanel("Executing: " + commandData.command);
+                executeCommand(commandData.command, commandData.args || {});
             }
         }
     } catch (e) {
-        logToPanel("Error checking for commands: " + e.toString());
+        logToPanel("Error checking commands: " + e.toString());
+    } finally {
+        isChecking = false;
     }
-    
-    isChecking = false;
 }
 
-
+var scheduledTaskId = null;
 function startCommandChecker() {
-    app.scheduleTask("checkForCommands()", checkInterval, true);
+    try {
+        if (scheduledTaskId !== null) {
+            app.cancelTask(scheduledTaskId);
+        }
+    } catch (ce) {}
+    try {
+        scheduledTaskId = app.scheduleTask("checkForCommands()", checkInterval, true);
+    } catch (se) {}
 }
 
+var lastManualClickTime = 0;
+function triggerManualCheck() {
+    var now = new Date().getTime();
+    if (now - lastManualClickTime < 300) return;
+    lastManualClickTime = now;
+    logToPanel("Manually checking for commands");
+    isChecking = false;
+    lastProcessedTime = 0;
+    startCommandChecker();
+    checkForCommands(true);
+}
 
 var checkButton = panel.add("button", undefined, "Check for Commands Now");
-checkButton.onClick = function() {
-    logToPanel("Manually checking for commands");
-    checkForCommands();
-};
+checkButton.onClick = triggerManualCheck;
+try {
+    checkButton.addEventListener("mousedown", triggerManualCheck);
+} catch (evErr) {}
 
+function triggerPasteFigmaSvg() {
+    try {
+        var svgScriptFile = new File(resolveBridgeFolder().fsName + "/Paste_Figma_SVG_Split_Shapes.jsx");
+        if (!svgScriptFile.exists) {
+            alert("Missing helper script: " + svgScriptFile.fsName);
+            return;
+        }
+        $.evalFile(svgScriptFile);
+        var created = runPasteFigmaSvgInteractive();
+        if (created && created.length > 0) {
+            logToPanel("Created " + created.length + " separated SVG shape layers");
+            statusText.text = "Imported " + created.length + " SVG Shape Layers";
+        }
+    } catch (svgErr) {
+        logToPanel("SVG Import Error: " + svgErr.toString());
+        alert("SVG Import Error: " + svgErr.toString());
+    }
+}
+var pasteSvgButton = panel.add("button", undefined, "Paste Figma SVG (Split Shapes)");
+pasteSvgButton.onClick = triggerPasteFigmaSvg;
 
-logToPanel("MCP Bridge Auto started");
-logToPanel("Command file: " + getCommandFilePath());
+logToPanel("MCP Bridge Auto started (Safe Mode Active)");
+logToPanel("Command folder: " + resolveBridgeFolder().fsName);
 statusText.text = "Ready - Auto-run is " + (autoRunCheckbox.value ? "ON" : "OFF");
-
 
 startCommandChecker();
 
@@ -2639,3 +2762,9 @@ if (panel instanceof Window) {
     panel.layout.layout(true);
 }
 
+// Immediately execute any pending command if project is already loaded when panel opens
+if (app.project && app.project.numItems > 0) {
+    try {
+        checkForCommands(true);
+    } catch (initExecErr) {}
+}
