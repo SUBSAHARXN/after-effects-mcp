@@ -47,6 +47,29 @@ In After Effects, enable:
 
 ## Quick Start
 
+### Option A: npx (Recommended)
+
+Run directly from npm without cloning:
+
+```bash
+npx -y @subsaharxn/after-effects-mcp
+```
+
+MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "AfterEffectsMCP": {
+      "command": "npx",
+      "args": ["-y", "@subsaharxn/after-effects-mcp"]
+    }
+  }
+}
+```
+
+### Option B: From Source
+
 1. Clone and install:
 
 ```bash
