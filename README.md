@@ -1,5 +1,7 @@
 # After Effects MCP Server
 
+[![npm](https://img.shields.io/npm/v/@subsaharxn/after-effects-mcp)](https://www.npmjs.com/package/@subsaharxn/after-effects-mcp)
+[![Glama MCP](https://glama.ai/mcp/servers/SUBSAHARXN/after-effects-mcp/badges/score.svg)](https://glama.ai/mcp/servers/SUBSAHARXN/after-effects-mcp)
 [![Node.js](https://img.shields.io/badge/node-18%2B-2ea44f)](https://nodejs.org/)
 [![After%20Effects](https://img.shields.io/badge/adobe-after%20effects-7A3FF2)](https://www.adobe.com/products/aftereffects.html)
 [![Build](https://img.shields.io/badge/build-passing-2ea44f)](#development)
