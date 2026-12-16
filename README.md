@@ -10,6 +10,8 @@
 Control Adobe After Effects through MCP using a bridge panel running inside AE.
 This project is optimized for practical automation workflows: effects, presets, keyframing, markers, and audio-aware tooling.
 
+[![After Effects MCP server](https://mcprush.com/badge/subsaharxn-after-effects-mcp/card.svg)](https://mcprush.com/to/subsaharxn-after-effects-mcp?ref=badge)
+
 ---
 
 ## Highlights
